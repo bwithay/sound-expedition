@@ -434,7 +434,10 @@ function stash(q){try{const b=JSON.parse(localStorage.getItem('sound-expedition-
 const HOSTED=!(window.claude&&window.claude.use);
 let fam=null,booting=true,lastOK=0;const pending={};
 try{fam=localStorage.getItem('sound-expedition-family')||null}catch(e){}
-{const h=(location.hash||'').match(/^#join-([a-z0-9-]{12,60})$/i);if(HOSTED&&h){fam=h[1].toLowerCase();try{localStorage.setItem('sound-expedition-family',fam)}catch(e){}try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}}
+/* The family code stays in the address (#join-code). A bookmark or a Home Screen icon made on a connected device then opens already connected,
+   even where the icon gets its own separate storage (iPhone and iPad) or the browser clears saved site data. */
+function showFam(){if(HOSTED&&fam&&location.hash!=='#join-'+fam){try{history.replaceState(null,'',location.pathname+location.search+'#join-'+fam)}catch(e){}}}
+{const h=(location.hash||'').match(/^#join-([a-z0-9-]{12,60})$/i);if(HOSTED&&h){fam=h[1].toLowerCase();try{localStorage.setItem('sound-expedition-family',fam)}catch(e){}}showFam()}
 function persist(){try{localStorage.setItem('sound-expedition',JSON.stringify(P))}catch(e){}}
 function save(){if(!cur)return;cur.updatedAt=Date.now();persist();push(cur.id)}
 async function push(id){if(!db){paintSync();return}if(writing[id]){dirty[id]=1;return}writing[id]=1;
@@ -450,40 +453,52 @@ function reconcile(id,d){const L=P[id],lu=L.updatedAt||0,du=d.updatedAt||0;
   if(cloudWins){if(cur&&cur.id===id&&(view==='lesson'||view==='assess'))return false;if(lu)stash(L);P[id]=Object.assign(fresh(id,d.name,5,d.face),d);if(cur&&cur.id===id)cur=P[id];return true}
   if(lu&&(lu!==du||prog(L)!==prog(d))){if(lu<=du)L.updatedAt=Date.now();persist();push(id)}return false}
 const REFRESH=['title','profiles','camp','grown','journal'];
-async function connect(){booting=true;db=null;
-  try{if(!HOSTED)db=await window.claude.use('db');else if(window.SE_FIREBASE&&fam)db=await fbDB(window.SE_FIREBASE,fam)}catch(e){db=null;console.warn('Sound Expedition: online saving could not start',e)}
-  await loadAudio();
-  if(db){let changed=false;
-    for(const id of Object.keys(P)){try{const s=await db.doc('profiles/'+id).get();if(s.exists){if(reconcile(id,clone(s.data())))changed=true}else if(P[id].updatedAt)push(id);sync='cloud';lastOK=Date.now()}catch(e){sync='local'}}
-    if(changed)persist();
-    /* live updates: a lesson finished on another device shows up here without reloading */
-    if(db.watch)for(const id of Object.keys(P))db.watch('profiles/'+id,d=>{d=clone(d);const L=P[id];if((d.updatedAt||0)<=(L.updatedAt||0)&&prog(d)<=prog(L)&&!((d.resetAt||0)>(L.updatedAt||0)))return;if(reconcile(id,d)){persist();if(REFRESH.includes(view))go(view)}})}
+let dbErr='',reconnecting=false;const watching={};
+const why=e=>String(e&&(e.code||e.message)||e||'unknown problem').slice(0,140);
+async function openDB(){if(!HOSTED)return await window.claude.use('db');if(!window.SE_FIREBASE||!fam)return null;
+  return await Promise.race([fbDB(window.SE_FIREBASE,fam),new Promise((_,no)=>setTimeout(()=>no(new Error('it took too long to connect')),25000))])}
+/* compare every explorer with the online copy, then listen for changes made on other devices */
+async function syncAll(){let changed=false;
+  for(const id of Object.keys(P)){try{const s=await db.doc('profiles/'+id).get();if(s.exists){if(reconcile(id,clone(s.data())))changed=true}else if(P[id].updatedAt)push(id);sync='cloud';lastOK=Date.now()}catch(e){sync='local';dbErr=why(e)}}
+  if(changed)persist();
+  if(db.watch)for(const id of Object.keys(P)){const key=(fam||'')+'/'+id;if(watching[key])continue;watching[key]=1;const mine=fam;
+    db.watch('profiles/'+id,d=>{if(mine!==fam)return;d=clone(d);const L=P[id];if((d.updatedAt||0)<=(L.updatedAt||0)&&prog(d)<=prog(L)&&!((d.resetAt||0)>(L.updatedAt||0)))return;if(reconcile(id,d)){persist();if(REFRESH.includes(view))go(view)}})}
+  return changed}
+async function connect(){booting=true;db=null;dbErr='';
+  try{db=await openDB()}catch(e){db=null;dbErr=why(e);console.warn('Sound Expedition: online saving could not start',e)}
+  await loadAudio();if(db)await syncAll();
   booting=false;if(REFRESH.includes(view))go(view);paintSync()}
+/* if the first try fails (slow wifi, a laptop just waking up), keep trying quietly instead of staying offline until the page is reloaded */
+async function reconnect(){if(db||booting||reconnecting||!HOSTED||!fam||!window.SE_FIREBASE)return;reconnecting=true;
+  try{const d=await openDB();if(d){db=d;dbErr='';await syncAll();useSeed();if(REFRESH.includes(view)&&view!=='grown')go(view)}}catch(e){dbErr=why(e)}
+  reconnecting=false;paintSync()}
+setInterval(reconnect,20000);addEventListener('online',reconnect);document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconnect()});
 const addScript=u=>new Promise(r=>{const t=document.createElement('script');t.src=u;t.onload=t.onerror=r;document.head.appendChild(t)});
 /* seed.js is an optional starter copy of each explorer's progress. It is only used where it holds more progress than this device and the family space do. */
 function useSeed(){const S=window.SE_SEED;if(!S)return;let ch=false;for(const id of Object.keys(P)){const d=S[id];if(d&&d.id===id&&!P[id].resetAt&&prog(d)>prog(P[id])){if(P[id].updatedAt)stash(P[id]);P[id]=Object.assign(fresh(id,d.name,5,d.face),clone(d));P[id].updatedAt=Date.now();if(cur&&cur.id===id)cur=P[id];ch=true;push(id)}}if(ch){persist();if(REFRESH.includes(view))go(view)}}
 (async()=>{if(HOSTED){await addScript('config.js');await addScript('seed.js')}await connect();if(HOSTED)useSeed()})();
 /* the family's Firebase space. Each saved thing is one small document holding JSON text, under families/<family code>/ */
 async function fbDB(cfg,code){const V='https://www.gstatic.com/firebasejs/10.12.2/firebase-',[A,U,F]=await Promise.all([import(V+'app.js'),import(V+'auth.js'),import(V+'firestore.js')]);
-  const app=A.initializeApp(cfg);await U.signInAnonymously(U.getAuth(app));
-  let fs;try{fs=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})})}catch(e){fs=F.getFirestore(app)}
+  const app=A.getApps().length?A.getApps()[0]:A.initializeApp(cfg),au=U.getAuth(app);
+  if(au.authStateReady)await au.authStateReady();if(!au.currentUser)await U.signInAnonymously(au);
+  let fs=fbDB.fs;if(!fs){try{fs=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})})}catch(e){fs=F.getFirestore(app)}fbDB.fs=fs}
   const base='families/'+code+'/',un=x=>{try{return x&&typeof x.json==='string'?JSON.parse(x.json):x}catch(e){return null}};
   return{doc:p=>{const r=F.doc(fs,base+p);return{get:async()=>{const t=await F.getDoc(r),v=t.exists()?un(t.data()):null;return{exists:!!v,data:()=>v}},set:v=>F.setDoc(r,{json:JSON.stringify(v),updatedAt:v.updatedAt||v.t||Date.now()})}},
     collection:c=>({get:async()=>{const q=await F.getDocs(F.collection(fs,base+c));return{docs:q.docs.map(x=>({id:x.id,data:()=>un(x.data())}))}}}),
     watch:(p,fn)=>F.onSnapshot(F.doc(fs,base+p),t=>{if(t.exists()&&!t.metadata.hasPendingWrites){const v=un(t.data());if(v)fn(v)}},()=>{})}}
 function newFam(){const A='abcdefghjkmnpqrstuvwxyz23456789',b=new Uint8Array(20);crypto.getRandomValues(b);return[...b].map((x,i)=>(i&&i%5===0?'-':'')+A[x%A.length]).join('')}
-function setFam(code){fam=code;try{localStorage.setItem('sound-expedition-family',code)}catch(e){}return connect().then(()=>{if(HOSTED)useSeed()})}
+function setFam(code){fam=code;try{localStorage.setItem('sound-expedition-family',code)}catch(e){}showFam();return connect().then(()=>{if(HOSTED)useSeed()})}
 const famLink=()=>location.origin+location.pathname+'#join-'+fam;
 const WHERE=HOSTED?'your family space':'your account';
 const unsent=()=>Object.keys(pending).length>0;
-const syncText=()=>booting?'… Checking for saved progress':db&&!unsent()?'☁ Saved to '+WHERE+(lastOK?' · '+new Date(lastOK).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''):db?'⚠ Not saved online yet · retrying':'💾 Saved on this device only';
+const syncText=()=>booting?'… Checking for saved progress':!db&&HOSTED&&fam&&window.SE_FIREBASE?'⚠ Not connected · trying again':db&&!unsent()?'☁ Saved to '+WHERE+(lastOK?' · '+new Date(lastOK).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''):db?'⚠ Not saved online yet · retrying':'💾 Saved on this device only';
 /* the plain-words warning shown on the camp screen whenever lessons on this device are not reaching the shared copy */
 function syncWarn(){if(booting)return'';if(db&&!unsent())return'';
   if(db)return'<b>Not saved online yet.</b> The latest marks are safe on this device, and the app tries again every 15 seconds. Check the internet connection, and keep this page open until the label at the top says Saved.';
   if(!HOSTED)return'<b>Lessons on this device are not reaching your Claude account.</b> They are saved on this device only. Sign in to Claude here as the owner of Sound Expedition, or as someone the owner made an Editor.';
   if(!window.SE_FIREBASE)return'<b>Online saving is not set up yet.</b> Lessons are saved on this device only.';
   if(!fam)return'<b>This device is not connected to your family space.</b> Lessons are saved on this device only. Open Grown-ups to connect it.';
-  return'<b>This device could not reach your family space.</b> Lessons are saved on this device only for now. Check the internet connection and reload the page.'}
+  return'<b>This device could not reach your family space.</b> Lessons are saved on this device for now, and the app tries to connect again every 20 seconds.'+(dbErr?' Reason: '+dbErr+'.':'')}
 function paintSync(){const c=$('#sync');if(c)c.textContent=syncText();const w=$('#syncwarn');if(w){const t=syncWarn();w.innerHTML=t;w.style.display=t?'block':'none'}}
 
 /* ---------- recorded letter sounds (uploaded by the grown-up, shared by all explorers) ---------- */
