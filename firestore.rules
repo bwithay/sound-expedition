@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Each family's saved progress lives under families/<family code>/.
+    // A device must be signed in (the app signs in anonymously) and must know the family code to read or write it.
+    // Nobody can list the family codes.
+    match /families/{family}/{document=**} {
+      allow read, write: if request.auth != null && family.size() >= 12;
+    }
+  }
+}
